@@ -6,7 +6,7 @@ GPT, Grok, Gemini, Hermes, and custom runtimes; it does not require Hermes.
 
 **Three controls:** per-job request cap, admission deadline, and repeated-input stop.
 Normal messages, tools, memory, handoffs, reviews, and scheduled jobs stay available.
-There is no added daily budget, model restriction, or human-only approval gate.
+The portable baseline adds no daily budget or model restriction.
 
 ## Install the skill
 
@@ -29,6 +29,38 @@ Ask your agent:
 
 **Installing the skill alone does not install runtime enforcement.** The agent needs
 configuration/code access to integrate the limits, and must report unsupported hosts.
+
+## Start with the circuit breaker
+
+The simplest useful setup is a guard at the actual model-call boundary:
+
+1. Give each logical task one identity that covers its model calls, tool results,
+   retries, and automatic continuations.
+2. Check a finite call count, elapsed time, and repeated no-progress requests before
+   each provider call.
+3. Make a limit hit terminal for that task. Do not let an SDK retry it, reset its
+   counters, or switch credentials to get around the stop.
+4. Keep unrelated jobs and normal agent features available.
+
+This is a circuit breaker, not a token meter. A request count cannot promise a dollar
+or subscription-credit ceiling. If you need a hard spend limit, add the provider's
+budget controls or a separate usage check as an independent layer.
+
+## Choose the right deployment level
+
+The included Python helper is a small, in-process example. It is a good starting point
+when one process owns the whole job. Queues, multiple workers, service restarts, or
+redelivered jobs need a durable shared ledger so counters and stop state survive
+retries and duplicate dispatches. See
+[the practical deployment pattern](references/deployment-pattern.md).
+
+For Hermes-specific guidance, see
+[the Hermes integration](references/hermes-integration.md). For other frameworks,
+see [framework integration](references/framework-integration.md).
+
+In our own agent workload, the adapted circuit breaker has not needed to stop a task:
+normal work is going well and token use has stayed low. That is a report about our
+current workload, not a promise that every setup will behave the same way.
 
 ## Optional Python HTTPX adapter
 
@@ -57,7 +89,7 @@ as terminal when `job.stopped` is set. Never re-create Job on every dispatch.
 
 - [Skill instructions](SKILL.md)
 - [Framework integration and async/scheduler examples](references/framework-integration.md)
-- [Optional Hermes integration](references/hermes-integration.md)
+- [Hermes integration](references/hermes-integration.md)
 - [Tests and limitations](references/testing.md)
 - [Companion: Cost-Aware Model Routing](https://github.com/mitch-cunningham/cost-aware-model-routing)
 

@@ -1,43 +1,48 @@
-# Optional Hermes integration
+# Hermes integration
 
-Hermes is one adapter target. The core skill and guard do not depend on it.
-Confirm installed Hermes APIs before implementing this example; internals can change.
+Hermes is one integration target; the portable skill and reference helper do not
+depend on Hermes. Its internal APIs and process layout can change between versions,
+so inspect the installed version before wiring a guard.
 
-1. Back up the relevant profile configuration and plugin directory.
-2. Copy `scripts/guard.py` into your plugin directory. Load it once under a canonical
-   module name; use that same module for Policy, CURRENT, Job, and wrappers.
-3. Install its HTTPX hook with the real inference hosts for the intended profiles.
-4. Bind the native turn entry point (`TurnFacadeMixin.run_conversation` in versions
-   exposing it) with `example_turn_wrapper`. Explicitly propagate the Job through
-   queued turns and thread workers. Native turn wrappers alone do not solve queue,
-   restart, or cross-process replay; add durable execution accounting where needed.
-5. Preserve existing enabled plugins, budgets, credentials, schedules, and models.
-   Do not replace `plugins.enabled` with a list containing only this plugin.
-6. Treat a stopped Job as final in the gateway supervisor, outside SDK retries.
-7. Restart and verify all actual model-hosting processes: gateway(s), dashboard,
-   desktop/web backend, and workers. Test as the service account, not just root.
+## Start with the actual call path
 
-An installation sketch inside your plugin's `register(ctx)`:
+1. Identify every process that can create model clients: gateway, worker, dashboard,
+   web or desktop backend, and any separate scheduler.
+2. Find the real provider or proxy endpoint and the model-request dispatch boundary.
+   Do not assume that one plugin covers every process or transport.
+3. Load one canonical guard module before clients are created. Install the HTTPX
+   hook only for actual inference hosts, or use a native hook when Hermes uses another
+   transport.
+4. Create one logical job at the outer task/turn boundary. Carry it through model
+   calls, tool results, retries, and automatic continuations.
+5. Treat a guard stop as final outside SDK and gateway retry handling. Show the stop
+   once, preserve progress, and keep unrelated tasks running.
 
-```python
-# g is your single imported guard module, including its shared CURRENT ContextVar.
-from agent.turn_facade import TurnFacadeMixin
+For a single-process setup, the in-memory helper in `scripts/guard.py` demonstrates
+the call-boundary checks. Use an explicitly configured host list and a stable Job
+object; a job ID string by itself does not restore counters.
 
-g.install(g.Policy(target_hosts=("your-actual-provider-host.example",)))
-if not getattr(TurnFacadeMixin, '_runaway_guard_wrapped', False):
-    TurnFacadeMixin.run_conversation = g.example_turn_wrapper(TurnFacadeMixin.run_conversation)
-    TurnFacadeMixin._runaway_guard_wrapped = True
-```
+## Multi-agent and queued work
 
-This is only the in-process skeleton, not a complete production Hermes plugin.
-Adapt native cancellation, durable queued execution IDs, review deduplication, and
-service initialization for your version before declaring full coverage.
+If Hermes delegates work across workers, restarts processes, or can redeliver jobs,
+use a durable shared ledger keyed by a stable task or execution identity. Reserve
+attempts atomically before dispatch, preserve the stop state across restarts, and
+reject duplicate dispatch of an active execution. Give a new scheduled execution a
+fresh identity; retries of that execution keep the same one.
 
-## Keep background reviews useful
+Keep usage-based subscription controls separate from the circuit breaker. They can
+provide an additional reserve or maintenance hold when the platform exposes reliable
+usage information, but they are not required for the basic per-job guard.
 
-Do not disable automatic reviews as the default runaway remedy. Preserve them,
-prevent review-on-review recursion, deduplicate snapshots, and count actual attempts.
-Where supported, `auxiliary.background_review.provider` and `.model` can select a
-separate review runtime. Discover available models and verify actual fork routing;
-do not paste a historical model ID or silently fall back to an expensive main model.
-See the companion cost-aware routing skill for that separate workflow.
+## Verify the real deployment
+
+Test with mocks before using live model calls. Check the supported transport, exact
+call boundary, stop propagation, SDK retries, scheduled tasks, duplicate delivery,
+and durable state if applicable. Restart all model-hosting processes and verify using
+their service account. Confirm that normal tools, memory, reviews, and unrelated
+scheduled jobs still work.
+
+The adapter in this repository is not a complete drop-in Hermes plugin. Do not copy
+private production paths or credentials into a shared repository. See the
+[practical deployment pattern](deployment-pattern.md) for the reusable architecture
+and [testing guide](testing.md) for offline checks.
